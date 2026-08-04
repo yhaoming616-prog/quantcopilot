@@ -16,6 +16,7 @@ AI辅助量化策略实验室的可部署Web产品。
 - **DSL 2.0**：自然语言结果会被编译为版本化 AST，具有稳定指纹和静态诊断；模型不能直接运行任意代码。
 - **受约束研究 Agent**：仅登记一次实验，不允许根据样本外区间自动搜索参数；输出可复核的研究步骤与结论。
 - **自然语言评测集**：内置 `zh-strategy-dsl-v1`，持续检查本地解析器将中文需求映射到 DSL 的字段准确率。
+- **Multi-Agent 研究协议**：Strategy Planner、DSL Reviewer、Backtest Runner、Statistical Critic 与 Research Coordinator 通过不可变工件协作；回测执行器不调用模型、不接收任意代码，也没有交易权限。
 
 这些能力仍使用合成行情，目的是验证研究工作流与工程约束，而非验证真实收益。
 

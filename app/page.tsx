@@ -126,6 +126,7 @@ export default function Home() {
   const [status, setStatus] = useState("可复现演示数据 · 本地DSL解析");
   const [running, setRunning] = useState(false);
   const [experiments, setExperiments] = useState<Experiment[]>([]);
+  const [manifestCopied, setManifestCopied] = useState(false);
 
   useEffect(() => {
     const saved = window.localStorage.getItem("quantcopilot-experiments");
@@ -209,6 +210,18 @@ export default function Home() {
     { label: "样本外收益", value: percent(study.metrics.outOfSampleReturn), tone: study.metrics.outOfSampleReturn >= 0 ? "positive" : "negative" },
   ], [study]);
   const parserBenchmark = useMemo(() => evaluateLocalDslParser(), []);
+  const copyResearchManifest = async () => {
+    const manifest = {
+      runId: study.agent.runId,
+      strategyFingerprint: study.strategyFingerprint,
+      protocol: study.agent.protocol,
+      agents: study.agent.agents,
+      artifacts: study.agent.artifacts,
+    };
+    await navigator.clipboard?.writeText(JSON.stringify(manifest, null, 2));
+    setManifestCopied(true);
+    window.setTimeout(() => setManifestCopied(false), 1800);
+  };
 
   return (
     <main className="app-shell">
@@ -216,6 +229,7 @@ export default function Home() {
         <div className="brand"><span className="brand-mark">Q</span><span>QuantCopilot</span></div>
         <nav aria-label="主导航">
           <a href="#workbench">策略工作台</a>
+          <a href="#agents">研究Agent</a>
           <a href="#audit">可信度审计</a>
           <a href="#trades">交易记录</a>
         </nav>
@@ -351,11 +365,41 @@ export default function Home() {
             <small>{parserBenchmark.failures.length ? parserBenchmark.failures.join("；") : "全部基准案例通过"}</small>
           </article>
         </div>
+        <section className="agent-lab" id="agents" aria-label="多智能体研究编排">
+          <div className="agent-lab-heading">
+            <div><span className="section-index">03A</span><h3>Multi-Agent 研究编排</h3></div>
+            <div className="run-id"><span>REPLAYABLE RUN</span><code>{study.agent.runId}</code></div>
+          </div>
+          <p className="agent-lab-intro">角色只能读取上游不可变工件；回测执行器不调用模型、不能交易，样本外数据不能修改策略。</p>
+          <div className="agent-dag">
+            {study.agent.agents.map((agent, index) => (
+              <article className={`agent-node ${agent.status}`} key={agent.id}>
+                <span className="agent-number">{String(index + 1).padStart(2, "0")}</span>
+                <div><strong>{agent.label}</strong><p>{agent.role}</p></div>
+                <small>{agent.status === "completed" ? "已完成" : agent.status === "blocked" ? "已阻断" : "需复核"}</small>
+              </article>
+            ))}
+          </div>
+          <div className="agent-ledger">
+            <div className="protocol-card">
+              <span className="eyebrow">PROTOCOL GUARDRAILS</span>
+              <strong>实验 {study.agent.protocol.experimentBudget.used}/{study.agent.protocol.experimentBudget.max}</strong>
+              <p>样本外可见：{study.agent.protocol.testSet.visibleTo.join("、")}<br />样本外调参：禁止 · 任意代码：禁止 · 实盘交易：禁止</p>
+              <button className="manifest-button" onClick={copyResearchManifest}>{manifestCopied ? "已复制研究清单" : "复制可回放清单"}</button>
+            </div>
+            <div className="artifact-card">
+              <span className="eyebrow">IMMUTABLE ARTIFACTS</span>
+              {study.agent.artifacts.map((artifact) => (
+                <div key={artifact.id}><code>{artifact.id}</code><span>{artifact.summary}</span></div>
+              ))}
+            </div>
+          </div>
+        </section>
         <div className="agent-trace">
           {study.agent.steps.map((step, index) => (
             <article key={step.tool} className={step.status}>
               <span>{String(index + 1).padStart(2, "0")}</span>
-              <div><strong>{step.tool}</strong><p>{step.summary}</p></div>
+              <div><strong>{step.tool}</strong><small>{step.agent}</small><p>{step.summary}</p></div>
             </article>
           ))}
         </div>

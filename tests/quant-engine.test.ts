@@ -8,6 +8,7 @@ import {
 } from "../lib/quant.ts";
 import { compileStrategyProgram } from "../lib/dsl.ts";
 import { evaluateLocalDslParser } from "../lib/dsl-evaluation.ts";
+import { validateResearchProtocol } from "../lib/research-agent.ts";
 
 test("natural language maps into the bounded strategy DSL", () => {
   const strategy = parseStrategyLocally(
@@ -53,6 +54,10 @@ test("backtest returns an auditable study rather than a bare return number", () 
   assert.equal(study.program.version, "2.0");
   assert.match(study.strategyFingerprint, /^dsl2-/);
   assert.equal(study.agent.policy, "single-pass-no-test-set-tuning");
+  assert.equal(study.agent.agents.length, 5);
+  assert.equal(study.agent.protocol.execution.canTrade, false);
+  assert.equal(study.agent.protocol.testSet.mutableBy.length, 0);
+  assert.deepEqual(validateResearchProtocol(study.agent), []);
 });
 
 test("strategy is compiled into a bounded and inspectable AST", () => {
