@@ -38,6 +38,5 @@ test("ships the bounded strategy API route", async () => {
     { waitUntil() {}, passThroughOnException() {} },
   );
   assert.equal(response.status, 503);
-  assert.match(await response.text(), /OPENAI_API_KEY/);
+  assert.match(await response.text(), /DEEPSEEK_API_KEY|OPENAI_API_KEY/);
 });
-

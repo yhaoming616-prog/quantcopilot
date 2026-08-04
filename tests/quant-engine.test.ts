@@ -6,6 +6,8 @@ import {
   parseStrategyLocally,
   runBacktestStudy,
 } from "../lib/quant.ts";
+import { compileStrategyProgram } from "../lib/dsl.ts";
+import { evaluateLocalDslParser } from "../lib/dsl-evaluation.ts";
 
 test("natural language maps into the bounded strategy DSL", () => {
   const strategy = parseStrategyLocally(
@@ -45,5 +47,24 @@ test("backtest returns an auditable study rather than a bare return number", () 
   assert.ok(study.audits.some((item) => item.title === "数据为合成样本" && item.status === "warn"));
   assert.ok(study.credibilityScore < 100);
   assert.ok(study.trades.every((trade) => trade.exitDate > trade.entryDate));
+  assert.ok(study.events.some((event) => event.type === "order_submitted"));
+  assert.ok(study.events.some((event) => event.type === "fill"));
+  assert.ok(study.execution.submittedOrders >= study.execution.filledOrders);
+  assert.equal(study.program.version, "2.0");
+  assert.match(study.strategyFingerprint, /^dsl2-/);
+  assert.equal(study.agent.policy, "single-pass-no-test-set-tuning");
 });
 
+test("strategy is compiled into a bounded and inspectable AST", () => {
+  const compiled = compileStrategyProgram(DEFAULT_STRATEGY);
+  assert.equal(compiled.program.entry.kind, "all");
+  assert.equal(compiled.program.execution.tPlusOne, true);
+  assert.ok(compiled.program.entry.children.some((node) => node.kind === "ma_trend"));
+});
+
+test("natural language parser benchmark is explicit and repeatable", () => {
+  const report = evaluateLocalDslParser();
+  assert.equal(report.suite, "zh-strategy-dsl-v1");
+  assert.equal(report.totalCases, 3);
+  assert.ok(report.fieldAccuracy >= 0.9, report.failures.join("; "));
+});

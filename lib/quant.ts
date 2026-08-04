@@ -1,3 +1,6 @@
+import { compileStrategyProgram, type DslDiagnostic, type StrategyProgram } from "./dsl.ts";
+import { runResearchAgent, type ResearchAgentReport } from "./research-agent.ts";
+
 export type Universe = "demo_a_share" | "large_cap" | "growth";
 export type Rebalance = "daily" | "weekly";
 
@@ -57,19 +60,45 @@ export interface AuditItem {
 
 export interface BacktestStudy {
   strategy: StrategySpec;
+  program: StrategyProgram;
+  dslDiagnostics: DslDiagnostic[];
+  strategyFingerprint: string;
   equity: EquityPoint[];
   trades: Trade[];
+  events: BacktestEvent[];
+  execution: ExecutionSummary;
   metrics: Metrics;
   audits: AuditItem[];
   sensitivity: Array<{ slowMa: number; totalReturn: number; maxDrawdown: number }>;
   credibilityScore: number;
   narrative: string[];
+  agent: ResearchAgentReport;
+}
+
+export interface BacktestEvent {
+  sequence: number;
+  date: string;
+  type: "signal" | "order_submitted" | "fill" | "reject" | "risk";
+  symbol?: string;
+  side?: "buy" | "sell";
+  detail: string;
+}
+
+export interface ExecutionSummary {
+  submittedOrders: number;
+  filledOrders: number;
+  rejectedOrders: number;
+  totalFees: number;
+  tPlusOneProtected: number;
 }
 
 interface Bar {
   date: string;
+  previousClose: number;
   open: number;
   close: number;
+  high: number;
+  low: number;
   volume: number;
 }
 
@@ -84,12 +113,24 @@ interface Position {
   shares: number;
   entryPrice: number;
   entryDate: string;
+  entryIndex: number;
 }
 
 interface PendingOrder {
   symbol: string;
   side: "buy" | "sell";
   reason: string;
+  signalDate?: string;
+  executeIndex?: number;
+}
+
+interface SimulationResult {
+  strategy: StrategySpec;
+  equity: EquityPoint[];
+  trades: Trade[];
+  metrics: Metrics;
+  events: BacktestEvent[];
+  execution: ExecutionSummary;
 }
 
 const ASSET_DEFS = [
@@ -195,12 +236,23 @@ function generateAssets(): Asset[] {
       const micro = Math.sin(index * 1.71 + definition.phase) * definition.vol * 0.55;
       const regime = index > 115 && index < 185 ? -0.0011 : index > 255 ? 0.00065 : 0;
       const overnight = Math.sin(index * 0.73 + definition.phase) * 0.0032;
-      const open = previousClose * (1 + overnight);
-      const close = Math.max(2, previousClose * (1 + definition.drift + cyclical + micro + regime));
+      const priorClose = previousClose;
+      const open = priorClose * (1 + overnight);
+      const close = Math.max(2, priorClose * (1 + definition.drift + cyclical + micro + regime));
+      const high = Math.max(open, close) * (1 + Math.abs(micro) * 0.3 + 0.002);
+      const low = Math.min(open, close) * (1 - Math.abs(micro) * 0.25 - 0.002);
       const volumeBase = 1_500_000 + definition.phase * 130_000;
       const volume = Math.round(volumeBase * (1 + Math.abs(micro) * 16 + 0.35 * Math.sin(index / 8 + definition.phase)));
       previousClose = close;
-      return { date, open: Number(open.toFixed(2)), close: Number(close.toFixed(2)), volume };
+      return {
+        date,
+        previousClose: Number(priorClose.toFixed(2)),
+        open: Number(open.toFixed(2)),
+        close: Number(close.toFixed(2)),
+        high: Number(high.toFixed(2)),
+        low: Number(low.toFixed(2)),
+        volume,
+      };
     });
     return { symbol: definition.symbol, name: definition.name, universe: [...definition.universes] as Universe[], bars };
   });
@@ -255,7 +307,7 @@ function metricsFromCurve(
   };
 }
 
-function simulate(strategyInput: StrategySpec): Omit<BacktestStudy, "audits" | "sensitivity" | "credibilityScore" | "narrative"> {
+function simulate(strategyInput: StrategySpec): SimulationResult {
   const strategy = normalizeStrategy(strategyInput);
   const assets = generateAssets().filter((asset) => asset.universe.includes(strategy.universe));
   const dateCount = assets[0].bars.length;
@@ -263,9 +315,12 @@ function simulate(strategyInput: StrategySpec): Omit<BacktestStudy, "audits" | "
   const trades: Trade[] = [];
   const pending: PendingOrder[] = [];
   const equity: EquityPoint[] = [];
+  const events: BacktestEvent[] = [];
+  const execution: ExecutionSummary = { submittedOrders: 0, filledOrders: 0, rejectedOrders: 0, totalFees: 0, tPlusOneProtected: 0 };
   let cash = strategy.initialCapital;
   let tradedNotional = 0;
   const benchmarkStart = mean(assets.map((asset) => asset.bars[0].close));
+  const record = (event: Omit<BacktestEvent, "sequence">) => events.push({ ...event, sequence: events.length + 1 });
 
   for (let index = 1; index < dateCount; index += 1) {
     const date = assets[0].bars[index].date;
@@ -276,11 +331,26 @@ function simulate(strategyInput: StrategySpec): Omit<BacktestStudy, "audits" | "
       const asset = bySymbol.get(order.symbol);
       const position = positions.get(order.symbol);
       if (!asset || !position) return;
+      if (position.entryIndex >= index) {
+        execution.tPlusOneProtected += 1;
+        execution.rejectedOrders += 1;
+        record({ date, type: "reject", symbol: order.symbol, side: "sell", detail: "T+1 约束：当日买入仓位不可卖出" });
+        return;
+      }
+      const limitDown = asset.bars[index].previousClose * 0.9;
+      if (asset.bars[index].open <= limitDown) {
+        execution.rejectedOrders += 1;
+        record({ date, type: "reject", symbol: order.symbol, side: "sell", detail: "跌停开盘，模拟成交失败" });
+        return;
+      }
       const executionPrice = asset.bars[index].open * (1 - strategy.slippageBps / 10_000);
       const notional = executionPrice * position.shares;
       const fees = notional * (strategy.commissionBps / 10_000 + 0.0005);
       cash += notional - fees;
       tradedNotional += notional;
+      execution.filledOrders += 1;
+      execution.totalFees += fees;
+      record({ date, type: "fill", symbol: order.symbol, side: "sell", detail: `${order.reason}，以开盘价模型成交` });
       trades.push({
         symbol: asset.symbol,
         name: asset.name,
@@ -304,6 +374,12 @@ function simulate(strategyInput: StrategySpec): Omit<BacktestStudy, "audits" | "
     orders.filter((order) => order.side === "buy").slice(0, slots).forEach((order) => {
       const asset = bySymbol.get(order.symbol);
       if (!asset || positions.has(order.symbol)) return;
+      const limitUp = asset.bars[index].previousClose * 1.1;
+      if (asset.bars[index].open >= limitUp) {
+        execution.rejectedOrders += 1;
+        record({ date, type: "reject", symbol: order.symbol, side: "buy", detail: "涨停开盘，模拟成交失败" });
+        return;
+      }
       const executionPrice = asset.bars[index].open * (1 + strategy.slippageBps / 10_000);
       const budget = Math.min(cash, openEquity / strategy.maxPositions);
       const shares = Math.floor(budget / executionPrice / 100) * 100;
@@ -313,7 +389,10 @@ function simulate(strategyInput: StrategySpec): Omit<BacktestStudy, "audits" | "
       if (notional + fees > cash) return;
       cash -= notional + fees;
       tradedNotional += notional;
-      positions.set(order.symbol, { shares, entryPrice: executionPrice, entryDate: date });
+      execution.filledOrders += 1;
+      execution.totalFees += fees;
+      positions.set(order.symbol, { shares, entryPrice: executionPrice, entryDate: date, entryIndex: index });
+      record({ date, type: "fill", symbol: order.symbol, side: "buy", detail: "次日开盘价模型成交" });
     });
 
     const closeEquity = cash + assets.reduce((sum, asset) => {
@@ -335,7 +414,12 @@ function simulate(strategyInput: StrategySpec): Omit<BacktestStudy, "audits" | "
       if (loss <= -strategy.stopLossPct / 100) reason = `收盘触发${strategy.stopLossPct}%止损`;
       else if (loss >= strategy.takeProfitPct / 100) reason = `收盘触发${strategy.takeProfitPct}%止盈`;
       else if (fast !== null && close < fast) reason = `收盘跌破MA${strategy.fastMa}`;
-      if (reason) pending.push({ symbol, side: "sell", reason });
+      if (reason) {
+        pending.push({ symbol, side: "sell", reason, signalDate: date, executeIndex: index + 1 });
+        execution.submittedOrders += 1;
+        record({ date, type: "signal", symbol, side: "sell", detail: reason });
+        record({ date, type: "order_submitted", symbol, side: "sell", detail: "订单延迟至下一交易日开盘执行" });
+      }
     });
 
     const candidates = assets
@@ -354,16 +438,22 @@ function simulate(strategyInput: StrategySpec): Omit<BacktestStudy, "audits" | "
 
     const pendingBuys = new Set(pending.filter((order) => order.side === "buy").map((order) => order.symbol));
     candidates.forEach(({ asset }) => {
-      if (!pendingBuys.has(asset.symbol)) pending.push({ symbol: asset.symbol, side: "buy", reason: "趋势与成交量条件同时成立" });
+      if (!pendingBuys.has(asset.symbol)) {
+        pending.push({ symbol: asset.symbol, side: "buy", reason: "趋势与成交量条件同时成立", signalDate: date, executeIndex: index + 1 });
+        execution.submittedOrders += 1;
+        record({ date, type: "signal", symbol: asset.symbol, side: "buy", detail: "入场 AST 条件成立" });
+        record({ date, type: "order_submitted", symbol: asset.symbol, side: "buy", detail: "订单延迟至下一交易日开盘执行" });
+      }
     });
   }
 
   const metrics = metricsFromCurve(equity, trades, tradedNotional, strategy.initialCapital);
-  return { strategy, equity, trades, metrics };
+  return { strategy, equity, trades, metrics, events, execution };
 }
 
 export function runBacktestStudy(input: StrategySpec): BacktestStudy {
   const base = simulate(input);
+  const compiled = compileStrategyProgram(base.strategy);
   const variants = [Math.max(base.strategy.fastMa + 3, base.strategy.slowMa - 5), base.strategy.slowMa, base.strategy.slowMa + 5]
     .filter((value, index, values) => values.indexOf(value) === index)
     .map((slowMa) => {
@@ -382,6 +472,16 @@ export function runBacktestStudy(input: StrategySpec): BacktestStudy {
     },
     { status: "warn", title: "数据为合成样本", detail: "当前用于验证产品流程，不能用于推断真实市场表现。" },
     { status: "warn", title: "固定股票池偏差", detail: "尚未接入历史成分股，真实数据阶段必须处理幸存者偏差与退市样本。" },
+    {
+      status: base.execution.rejectedOrders > 0 ? "warn" : "pass",
+      title: "订单与交易约束",
+      detail: `已记录 ${base.execution.submittedOrders} 笔订单、${base.execution.filledOrders} 笔成交、${base.execution.rejectedOrders} 笔拒单；应用 T+1、涨跌停开盘拒单与 100 股整手约束。`,
+    },
+    ...compiled.diagnostics.map((item) => ({
+      status: item.severity === "error" ? "fail" : item.severity === "warning" ? "warn" : "pass" as "pass" | "warn" | "fail",
+      title: `DSL ${item.code}`,
+      detail: item.message,
+    })),
   ];
   const credibilityScore = Math.max(0, Math.round(100 - audits.filter((item) => item.status === "warn").length * 12 - audits.filter((item) => item.status === "fail").length * 30));
   const narrative = [
@@ -395,6 +495,16 @@ export function runBacktestStudy(input: StrategySpec): BacktestStudy {
       ? "样本外区间为负，策略可能依赖早期行情结构。"
       : "样本外区间保持正收益，但仍需滚动窗口和跨市场阶段验证。",
   ];
-  return { ...base, audits, sensitivity: variants, credibilityScore, narrative };
+  const agent = runResearchAgent(base.strategy, { metrics: base.metrics, credibilityScore, audits }, compiled.diagnostics);
+  return {
+    ...base,
+    program: compiled.program,
+    dslDiagnostics: compiled.diagnostics,
+    strategyFingerprint: compiled.fingerprint,
+    audits,
+    sensitivity: variants,
+    credibilityScore,
+    narrative,
+    agent,
+  };
 }
-

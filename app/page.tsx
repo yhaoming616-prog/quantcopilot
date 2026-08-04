@@ -10,6 +10,7 @@ import {
   type EquityPoint,
   type StrategySpec,
 } from "@/lib/quant";
+import { evaluateLocalDslParser } from "@/lib/dsl-evaluation";
 
 const EXAMPLES = [
   "大盘股中做10日和30日均线趋势，放量1.2倍，最多持有3只，止损8%，每周调仓",
@@ -121,7 +122,7 @@ export default function Home() {
   const [query, setQuery] = useState(EXAMPLES[0]);
   const [strategy, setStrategy] = useState<StrategySpec>(DEFAULT_STRATEGY);
   const [study, setStudy] = useState<BacktestStudy>(() => runBacktestStudy(DEFAULT_STRATEGY));
-  const [mode, setMode] = useState<"local" | "openai">("local");
+  const [mode, setMode] = useState<"local" | "openai" | "deepseek">("local");
   const [status, setStatus] = useState("可复现演示数据 · 本地DSL解析");
   const [running, setRunning] = useState(false);
   const [experiments, setExperiments] = useState<Experiment[]>([]);
@@ -166,10 +167,14 @@ export default function Home() {
         body: JSON.stringify({ query }),
       });
       if (response.ok) {
-        const data = await response.json() as { strategy: StrategySpec };
+        const data = await response.json() as {
+          strategy: StrategySpec;
+          source?: "openai" | "deepseek";
+        };
         parsed = normalizeStrategy(data.strategy);
-        setMode("openai");
-        setStatus("OpenAI结构化输出 · 确定性回测");
+        const provider = data.source === "deepseek" ? "deepseek" : "openai";
+        setMode(provider);
+        setStatus(`${provider === "deepseek" ? "DeepSeek" : "OpenAI"}结构化输出 · 确定性回测`);
       }
     } catch {
       parsed = null;
@@ -192,7 +197,8 @@ export default function Home() {
     setStrategy(normalized);
     setStudy(result);
     saveExperiment(result);
-    setStatus(`${mode === "openai" ? "OpenAI" : "本地"}策略DSL · 参数已重新回测`);
+    const providerLabel = mode === "deepseek" ? "DeepSeek" : mode === "openai" ? "OpenAI" : "本地";
+    setStatus(`${providerLabel}策略DSL · 参数已重新回测`);
   };
 
   const metricCards = useMemo(() => [
@@ -202,6 +208,7 @@ export default function Home() {
     { label: "夏普比率", value: study.metrics.sharpe.toFixed(2), tone: study.metrics.sharpe >= 1 ? "positive" : "neutral" },
     { label: "样本外收益", value: percent(study.metrics.outOfSampleReturn), tone: study.metrics.outOfSampleReturn >= 0 ? "positive" : "negative" },
   ], [study]);
+  const parserBenchmark = useMemo(() => evaluateLocalDslParser(), []);
 
   return (
     <main className="app-shell">
@@ -245,6 +252,10 @@ export default function Home() {
           <div className="section-heading">
             <div><span className="section-index">01</span><h2>策略DSL</h2></div>
             <span className="safe-badge">白名单参数</span>
+          </div>
+          <div className="dsl-meta">
+            <span>DSL {study.program.version}</span><code>{study.strategyFingerprint}</code>
+            <small>先静态校验，再提交订单事件流</small>
           </div>
           <label className="field full">
             <span>策略名称</span>
@@ -328,6 +339,26 @@ export default function Home() {
             </article>
           ))}
         </div>
+        <div className="agent-grid">
+          <article className="agent-card">
+            <div className="agent-heading"><span className="eyebrow">RESEARCH AGENT</span><strong>单次登记研究</strong></div>
+            <p>{study.agent.recommendation}</p>
+            <small>策略：{study.agent.policy} · 实验预算：{study.agent.experimentBudget}</small>
+          </article>
+          <article className="agent-card benchmark-card">
+            <div className="agent-heading"><span className="eyebrow">NL → DSL EVAL</span><strong>{parserBenchmark.passedCases}/{parserBenchmark.totalCases} 案例</strong></div>
+            <p>本地中文解析基准字段准确率 {(parserBenchmark.fieldAccuracy * 100).toFixed(0)}%。评测集与回测引擎分离，防止“自证正确”。</p>
+            <small>{parserBenchmark.failures.length ? parserBenchmark.failures.join("；") : "全部基准案例通过"}</small>
+          </article>
+        </div>
+        <div className="agent-trace">
+          {study.agent.steps.map((step, index) => (
+            <article key={step.tool} className={step.status}>
+              <span>{String(index + 1).padStart(2, "0")}</span>
+              <div><strong>{step.tool}</strong><p>{step.summary}</p></div>
+            </article>
+          ))}
+        </div>
         <div className="robustness">
           <div>
             <span className="eyebrow">局部参数敏感性</span>
@@ -393,4 +424,3 @@ export default function Home() {
     </main>
   );
 }
-
