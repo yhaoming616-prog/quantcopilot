@@ -118,6 +118,69 @@ function NumberField({
   );
 }
 
+function ResearchCommandCenter({
+  agent,
+  copied,
+  onCopy,
+}: {
+  agent: BacktestStudy["agent"];
+  copied: boolean;
+  onCopy: () => void;
+}) {
+  const completed = agent.agents.filter((item) => item.status === "completed").length;
+  return (
+    <section className="command-center" id="agents" aria-label="Multi-Agent 研究指挥台">
+      <div className="command-heading">
+        <div>
+          <span className="kicker">RESEARCH CONTROL PLANE</span>
+          <h2>不是聊天群，而是<br /><em>可回放的研究系统。</em></h2>
+          <p>每个角色只拿到完成任务所需的最小权限；所有交接以不可变工件完成，模型无法绕过 DSL 或污染样本外区间。</p>
+        </div>
+        <aside className="command-run-card">
+          <span>当前登记实验</span><code>{agent.runId}</code>
+          <div><b>{completed}</b><small>/ {agent.agents.length} 已完成</small></div>
+          <p>预算 {agent.protocol.experimentBudget.used}/{agent.protocol.experimentBudget.max} · 禁止样本外调参</p>
+        </aside>
+      </div>
+      <div className="command-flow" aria-label="Agent 工作流">
+        {agent.agents.map((item, index) => (
+          <article className={`command-agent ${item.status}`} key={item.id}>
+            <span className="command-index">0{index + 1}</span>
+            <span className="command-role">{item.label}</span>
+            <h3>{item.role}</h3>
+            <div className="permission-row">
+              {item.permissions.filter((permission) => permission.startsWith("deny:")).map((permission) => (
+                <span key={permission}>{permission.replace("deny:", "禁止 ")}</span>
+              ))}
+            </div>
+            <small>{item.status === "completed" ? "已完成" : item.status === "blocked" ? "已阻断" : "等待人工复核"}</small>
+          </article>
+        ))}
+      </div>
+      <div className="command-bottom">
+        <article className="protocol-panel">
+          <span className="eyebrow">SYSTEM GUARDRAILS</span>
+          <div className="guardrail-grid">
+            <span><b>DSL</b> 白名单 AST</span>
+            <span><b>Runner</b> 确定性、无模型</span>
+            <span><b>OOS</b> 只读、不可调参</span>
+            <span><b>Trade</b> 无实盘权限</span>
+          </div>
+          <button className="manifest-button" onClick={onCopy}>{copied ? "研究清单已复制" : "复制可回放清单"}</button>
+        </article>
+        <article className="artifact-panel">
+          <div className="artifact-heading"><span className="eyebrow">ARTIFACT LINEAGE</span><small>{agent.artifacts.length} 个不可变工件</small></div>
+          <div className="artifact-rail">
+            {agent.artifacts.map((artifact) => (
+              <div key={artifact.id}><code>{artifact.id}</code><span>{artifact.summary}</span></div>
+            ))}
+          </div>
+        </article>
+      </div>
+    </section>
+  );
+}
+
 export default function Home() {
   const [query, setQuery] = useState(EXAMPLES[0]);
   const [strategy, setStrategy] = useState<StrategySpec>(DEFAULT_STRATEGY);
@@ -261,6 +324,8 @@ export default function Home() {
         </div>
       </section>
 
+      <ResearchCommandCenter agent={study.agent} copied={manifestCopied} onCopy={copyResearchManifest} />
+
       <section className="workspace">
         <aside className="strategy-panel">
           <div className="section-heading">
@@ -365,36 +430,6 @@ export default function Home() {
             <small>{parserBenchmark.failures.length ? parserBenchmark.failures.join("；") : "全部基准案例通过"}</small>
           </article>
         </div>
-        <section className="agent-lab" id="agents" aria-label="多智能体研究编排">
-          <div className="agent-lab-heading">
-            <div><span className="section-index">03A</span><h3>Multi-Agent 研究编排</h3></div>
-            <div className="run-id"><span>REPLAYABLE RUN</span><code>{study.agent.runId}</code></div>
-          </div>
-          <p className="agent-lab-intro">角色只能读取上游不可变工件；回测执行器不调用模型、不能交易，样本外数据不能修改策略。</p>
-          <div className="agent-dag">
-            {study.agent.agents.map((agent, index) => (
-              <article className={`agent-node ${agent.status}`} key={agent.id}>
-                <span className="agent-number">{String(index + 1).padStart(2, "0")}</span>
-                <div><strong>{agent.label}</strong><p>{agent.role}</p></div>
-                <small>{agent.status === "completed" ? "已完成" : agent.status === "blocked" ? "已阻断" : "需复核"}</small>
-              </article>
-            ))}
-          </div>
-          <div className="agent-ledger">
-            <div className="protocol-card">
-              <span className="eyebrow">PROTOCOL GUARDRAILS</span>
-              <strong>实验 {study.agent.protocol.experimentBudget.used}/{study.agent.protocol.experimentBudget.max}</strong>
-              <p>样本外可见：{study.agent.protocol.testSet.visibleTo.join("、")}<br />样本外调参：禁止 · 任意代码：禁止 · 实盘交易：禁止</p>
-              <button className="manifest-button" onClick={copyResearchManifest}>{manifestCopied ? "已复制研究清单" : "复制可回放清单"}</button>
-            </div>
-            <div className="artifact-card">
-              <span className="eyebrow">IMMUTABLE ARTIFACTS</span>
-              {study.agent.artifacts.map((artifact) => (
-                <div key={artifact.id}><code>{artifact.id}</code><span>{artifact.summary}</span></div>
-              ))}
-            </div>
-          </div>
-        </section>
         <div className="agent-trace">
           {study.agent.steps.map((step, index) => (
             <article key={step.tool} className={step.status}>
